@@ -10,49 +10,69 @@ import {
 
 const WORKOUT_PAGE_SIZE = 100;
 const WORKOUT_MAX_PAGES = 50;
+const WORKOUT_LIST_LIMIT = 100;
 
-export async function findWorkoutByName(client: TonalClient, name: string): Promise<TonalWorkout[]> {
-  const normalizedName = name.trim().toLowerCase();
-  const matchingWorkouts: TonalWorkout[] = [];
+// Tonal may return fewer workouts than requested before the end of the list, so a short
+// page does not mean the last page: the scan goes on until a page brings nothing new.
+async function getAllUserWorkouts(client: TonalClient): Promise<TonalWorkout[]> {
+  const workouts: TonalWorkout[] = [];
+  const seenIds = new Set<string>();
   let offset = 0;
+  let previousPageWasFull = false;
 
   for (let page = 0; page < WORKOUT_MAX_PAGES; page++) {
     const batch = await client.getUserWorkouts(offset, WORKOUT_PAGE_SIZE);
-    matchingWorkouts.push(
-      ...batch.filter(workout => workout.title.toLowerCase() === normalizedName)
-    );
-
-    if (batch.length < WORKOUT_PAGE_SIZE) {
-      return matchingWorkouts;
+    if (batch.length === 0) {
+      return workouts;
     }
 
-    const nextOffset = offset + batch.length;
-    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
+    const newWorkouts = batch.filter(workout => !seenIds.has(workout.id));
+    if (newWorkouts.length === 0) {
+      // After a short page, repeated data is just the end of the list. After a full page
+      // there may be workouts we cannot reach, so fail loudly.
+      if (!previousPageWasFull) {
+        return workouts;
+      }
       throw new TonalMCPError(
-        'Workout lookup pagination offset did not advance',
+        'Workout pagination did not advance: Tonal returned only already-seen workouts',
         'PAGINATION_ERROR',
         502
       );
     }
-    offset = nextOffset;
+    newWorkouts.forEach(workout => seenIds.add(workout.id));
+    workouts.push(...newWorkouts);
+    offset += batch.length;
+    previousPageWasFull = batch.length >= WORKOUT_PAGE_SIZE;
   }
 
   throw new TonalMCPError(
-    `Workout lookup exceeded pagination limit of ${WORKOUT_MAX_PAGES} pages`,
+    `Workout pagination exceeded the limit of ${WORKOUT_MAX_PAGES} pages`,
     'PAGINATION_ERROR',
     502
   );
 }
 
+export async function findWorkoutByName(client: TonalClient, name: string): Promise<TonalWorkout[]> {
+  const normalizedName = name.trim().toLowerCase();
+  const workouts = await getAllUserWorkouts(client);
+  return workouts.filter(workout => workout.title.toLowerCase() === normalizedName);
+}
+
 export async function listCustomWorkouts(client: TonalClient): Promise<MCPResponse> {
-  // Keep list output bounded; name-based lookups page through the complete collection.
-  const customWorkouts = await client.getUserWorkouts(0, WORKOUT_PAGE_SIZE);
-  const hitListingLimit = customWorkouts.length === WORKOUT_PAGE_SIZE;
-  
+  const allWorkouts = await getAllUserWorkouts(client);
+
+  // Sort by creation date, most recent first
+  allWorkouts.sort((a, b) =>
+    new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+
+  // Keep list output bounded.
+  const customWorkouts = allWorkouts.slice(0, WORKOUT_LIST_LIMIT);
+
   let report = `# 🏗️ Your Custom Workouts\n\n`;
-  report += hitListingLimit
-    ? `Found at least ${customWorkouts.length} custom workouts (showing ${customWorkouts.length}; additional workouts may exist)\n\n`
-    : `Found ${customWorkouts.length} custom workouts\n\n`;
+  report += allWorkouts.length > customWorkouts.length
+    ? `Found ${allWorkouts.length} custom workouts (showing the ${customWorkouts.length} most recent)\n\n`
+    : `Found ${allWorkouts.length} custom workouts\n\n`;
 
   if (customWorkouts.length === 0) {
     report += `No custom workouts found. Create your own workouts on the Tonal!\n`;
@@ -60,11 +80,6 @@ export async function listCustomWorkouts(client: TonalClient): Promise<MCPRespon
       content: [{ type: 'text' as const, text: report }],
     };
   }
-
-  // Sort by creation date, most recent first
-  customWorkouts.sort((a, b) => 
-    new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
 
   customWorkouts.forEach((workout, index) => {
     const date = new Date(workout.createdAt).toLocaleDateString();
@@ -74,7 +89,6 @@ export async function listCustomWorkouts(client: TonalClient): Promise<MCPRespon
     report += `- **Created**: ${date}\n`;
     report += `- **Duration**: ${duration} minutes\n`;
     report += `- **Target**: ${workout.targetArea || 'Not specified'}\n`;
-    report += `- **Sets**: ${workout.sets?.length || 0}\n`;
     
     if (workout.description) {
       report += `- **Description**: ${workout.description}\n`;
@@ -85,6 +99,7 @@ export async function listCustomWorkouts(client: TonalClient): Promise<MCPRespon
   });
 
   report += `\n💡 **Tip**: To delete a workout, use the exact title in quotes.\n`;
+  report += `Set counts are in get_custom_workout_details.\n`;
 
   return {
     content: [{ type: 'text' as const, text: report }],
@@ -125,7 +140,9 @@ export async function deleteCustomWorkout(
 
   if (args?.confirm !== true) {
     const createdDate = new Date(workoutToDelete.createdAt).toLocaleDateString();
-    const setCount = workoutToDelete.sets?.length || 0;
+    // The workout list carries no sets; only the full workout does.
+    const { sets } = await client.getWorkoutById(workoutToDelete.id);
+    const setCount = sets?.length ?? 0;
     return {
       content: [{
         type: 'text' as const,
