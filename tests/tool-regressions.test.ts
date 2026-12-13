@@ -10,6 +10,7 @@ import {
   deleteCustomWorkout,
   findWorkoutByName,
   getCustomWorkoutDetails,
+  listCustomWorkouts,
 } from '../src/tools/custom-workouts.js';
 import { updateWorkout } from '../src/tools/workout-editing.js';
 
@@ -74,7 +75,7 @@ test('name lookup preserves complete pagination and caps an always-full response
     (await findWorkoutByName(manyClient, 'duplicate')).map(({ id }) => id),
     ['many-20', 'many-220']
   );
-  assert.deepEqual(manyOffsets, [0, 100, 200]);
+  assert.deepEqual(manyOffsets, [0, 100, 200, 250]);
 
   let emptyCalls = 0;
   const emptyClient = tonalClient({
@@ -86,24 +87,117 @@ test('name lookup preserves complete pagination and caps an always-full response
   assert.deepEqual(await findWorkoutByName(emptyClient, 'missing'), []);
   assert.equal(emptyCalls, 1);
 
-  const cachedFullPage = Array.from({ length: 100 }, (_, index) =>
-    workout(`cached-${index}`, `Cached ${index}`)
+  const repeatedPage = Array.from({ length: 100 }, (_, index) =>
+    workout(`repeat-${index}`, `Repeat ${index}`)
   );
-  let pathologicalCalls = 0;
-  const pathologicalClient = tonalClient({
+  let repeatCalls = 0;
+  const repeatClient = tonalClient({
     getUserWorkouts: async () => {
-      pathologicalCalls++;
-      if (pathologicalCalls > 50) {
-        throw new Error('Synthetic request budget exceeded');
-      }
-      return cachedFullPage;
+      repeatCalls++;
+      return repeatedPage;
     },
   });
   await assert.rejects(
-    () => findWorkoutByName(pathologicalClient, 'missing'),
-    /Workout lookup exceeded pagination limit of 50 pages/
+    () => findWorkoutByName(repeatClient, 'missing'),
+    /Workout pagination did not advance/
   );
-  assert.equal(pathologicalCalls, 50);
+  assert.equal(repeatCalls, 2);
+
+  // A server that never runs out still stops at the page cap.
+  let endlessCalls = 0;
+  const endlessClient = tonalClient({
+    getUserWorkouts: async () => {
+      endlessCalls++;
+      if (endlessCalls > 50) {
+        throw new Error('Synthetic request budget exceeded');
+      }
+      return [workout(`endless-${endlessCalls}`, 'Endless')];
+    },
+  });
+  await assert.rejects(
+    () => findWorkoutByName(endlessClient, 'missing'),
+    /Workout pagination exceeded the limit of 50 pages/
+  );
+  assert.equal(endlessCalls, 50);
+});
+
+/** A client whose server returns at most `cap` workouts per request, whatever is asked. */
+function cappedClient(workouts: TonalWorkout[], cap: number, offsets: number[] = []) {
+  return tonalClient({
+    getUserWorkouts: async (offset: number, limit: number) => {
+      offsets.push(offset);
+      return workouts.slice(offset, offset + Math.min(limit, cap));
+    },
+  });
+}
+
+test('name lookup reaches every workout when the server caps a page below the request', async () => {
+  const workouts = Array.from({ length: 130 }, (_, index) =>
+    workout(`capped-${index}`, index === 120 ? 'Past The Cap' : `Workout ${index}`)
+  );
+  const offsets: number[] = [];
+
+  const matches = await findWorkoutByName(cappedClient(workouts, 40, offsets), 'past the cap');
+
+  assert.deepEqual(matches.map(({ id }) => id), ['capped-120']);
+  assert.deepEqual(offsets, [0, 40, 80, 120, 130]);
+});
+
+function reportText(response: Awaited<ReturnType<typeof listCustomWorkouts>>): string {
+  const content = response.content[0];
+  assert.ok(content && content.type === 'text');
+  return content.text;
+}
+
+test('the workout list shows the newest 100 across capped pages with the exact total', async () => {
+  // Oldest first, so the newest workouts arrive on the last page.
+  const workouts = Array.from({ length: 130 }, (_, index) =>
+    workout(`listed-${index}`, `Listed ${index}`, {
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    })
+  );
+
+  const text = reportText(await listCustomWorkouts(cappedClient(workouts, 40)));
+
+  assert.match(text, /Found 130 custom workouts \(showing the 100 most recent\)/);
+  assert.match(text, /^## 1\. Listed 129$/m);
+  assert.match(text, /^## 100\. Listed 30$/m);
+  assert.doesNotMatch(text, /^## 101\./m);
+});
+
+test('the workout list prints no set count, because list entries carry no sets', async () => {
+  const listed = workout('no-sets', 'No Sets In List', { sets: null });
+
+  const text = reportText(await listCustomWorkouts(cappedClient([listed], 100)));
+
+  assert.match(text, /Found 1 custom workouts\n/);
+  assert.doesNotMatch(text, /\*\*Sets\*\*/);
+  assert.match(text, /Set counts are in get_custom_workout_details/);
+});
+
+test('the deletion preview counts sets from the full workout, not the list entry', async () => {
+  const listed = workout('counted-id', 'Count Me', { sets: null });
+  const detailed = workout('counted-id', 'Count Me', {
+    sets: Array.from({ length: 15 }, () => ({})) as unknown as TonalWorkout['sets'],
+  });
+  const fetchedIds: string[] = [];
+  let deleteCalls = 0;
+  const client = tonalClient({
+    getUserWorkouts: async (offset: number) => (offset === 0 ? [listed] : []),
+    getWorkoutById: async (id: string) => {
+      fetchedIds.push(id);
+      return detailed;
+    },
+    deleteWorkout: async () => {
+      deleteCalls++;
+    },
+  });
+
+  const preview = await deleteCustomWorkout(client, { workoutName: 'Count Me', confirm: false });
+
+  assert.match(reportText(preview), /\*\*Sets\*\*: 15/);
+  assert.deepEqual(fetchedIds, ['counted-id']);
+  assert.equal(deleteCalls, 0);
 });
 
 test('update_workout forwards the fetched short description', async () => {
@@ -113,7 +207,7 @@ test('update_workout forwards the fetched short description', async () => {
   });
   let submittedPayload: Record<string, unknown> | undefined;
   const client = tonalClient({
-    getUserWorkouts: async () => [existingWorkout],
+    getUserWorkouts: async (offset: number) => (offset === 0 ? [existingWorkout] : []),
     getWorkoutById: async () => existingWorkout,
     getMovements: async () => [BENCH_MOVEMENT],
     updateWorkout: async (payload: Record<string, unknown>) => {
@@ -142,7 +236,8 @@ test('an existing workout deletion preview succeeds without deleting', async () 
   const existingWorkout = workout('preview-id', 'Preview Me');
   let deleteCalls = 0;
   const client = tonalClient({
-    getUserWorkouts: async () => [existingWorkout],
+    getUserWorkouts: async (offset: number) => (offset === 0 ? [existingWorkout] : []),
+    getWorkoutById: async () => existingWorkout,
     deleteWorkout: async () => {
       deleteCalls++;
     },
@@ -186,7 +281,7 @@ test('custom workout details render stored 1-based block headings unchanged', as
     sets: storedSets as TonalWorkout['sets'],
   });
   const client = tonalClient({
-    getUserWorkouts: async () => [detailedWorkout],
+    getUserWorkouts: async (offset: number) => (offset === 0 ? [detailedWorkout] : []),
     getWorkoutById: async () => detailedWorkout,
     getMovements: async () => [BENCH_MOVEMENT],
   });
