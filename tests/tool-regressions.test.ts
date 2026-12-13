@@ -143,6 +143,34 @@ test('name lookup reaches every workout when the server caps a page below the re
   assert.deepEqual(offsets, [0, 40, 80, 120, 130]);
 });
 
+test('a server that ignores the offset still returns a short collection without failing', async () => {
+  const workouts = Array.from({ length: 40 }, (_, index) =>
+    workout(`same-${index}`, `Same ${index}`)
+  );
+  let calls = 0;
+  const client = tonalClient({
+    getUserWorkouts: async () => {
+      calls++;
+      return workouts;
+    },
+  });
+
+  assert.match(reportText(await listCustomWorkouts(client)), /Found 40 custom workouts\n/);
+  assert.equal(calls, 2);
+});
+
+test('a short last page repeated past the end finishes the scan', async () => {
+  const workouts = Array.from({ length: 130 }, (_, index) =>
+    workout(`clamped-${index}`, `Clamped ${index}`)
+  );
+  const client = tonalClient({
+    getUserWorkouts: async (offset: number) =>
+      workouts.slice(Math.min(offset, 120), Math.min(offset, 120) + 40),
+  });
+
+  assert.match(reportText(await listCustomWorkouts(client)), /Found 130 custom workouts /);
+});
+
 function reportText(response: Awaited<ReturnType<typeof listCustomWorkouts>>): string {
   const content = response.content[0];
   assert.ok(content && content.type === 'text');

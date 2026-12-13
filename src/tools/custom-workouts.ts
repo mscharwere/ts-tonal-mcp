@@ -13,11 +13,12 @@ const WORKOUT_MAX_PAGES = 50;
 const WORKOUT_LIST_LIMIT = 100;
 
 // Tonal may return fewer workouts than requested before the end of the list, so a short
-// page does not mean the last page: only an empty one ends the scan.
+// page does not mean the last page: the scan goes on until a page brings nothing new.
 async function getAllUserWorkouts(client: TonalClient): Promise<TonalWorkout[]> {
   const workouts: TonalWorkout[] = [];
   const seenIds = new Set<string>();
   let offset = 0;
+  let previousPageWasFull = false;
 
   for (let page = 0; page < WORKOUT_MAX_PAGES; page++) {
     const batch = await client.getUserWorkouts(offset, WORKOUT_PAGE_SIZE);
@@ -27,6 +28,11 @@ async function getAllUserWorkouts(client: TonalClient): Promise<TonalWorkout[]> 
 
     const newWorkouts = batch.filter(workout => !seenIds.has(workout.id));
     if (newWorkouts.length === 0) {
+      // After a short page, repeated data is just the end of the list. After a full page
+      // there may be workouts we cannot reach, so fail loudly.
+      if (!previousPageWasFull) {
+        return workouts;
+      }
       throw new TonalMCPError(
         'Workout pagination did not advance: Tonal returned only already-seen workouts',
         'PAGINATION_ERROR',
@@ -36,6 +42,7 @@ async function getAllUserWorkouts(client: TonalClient): Promise<TonalWorkout[]> 
     newWorkouts.forEach(workout => seenIds.add(workout.id));
     workouts.push(...newWorkouts);
     offset += batch.length;
+    previousPageWasFull = batch.length >= WORKOUT_PAGE_SIZE;
   }
 
   throw new TonalMCPError(
