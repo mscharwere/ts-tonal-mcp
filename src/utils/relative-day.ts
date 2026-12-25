@@ -30,7 +30,8 @@ function calendarDay(date: Date, timeZone: string | undefined): Date {
  *
  * Days are counted as calendar days in the activity's own time zone, not elapsed 24-hour
  * periods: a Friday-afternoon workout is "3 days ago" on Monday morning, and last night's is
- * "Yesterday". An unknown zone falls back to the server's.
+ * "Yesterday". An unknown zone falls back to the server's. A date after today is labelled
+ * "Future date": a finished workout cannot have one, so it points to a wrong clock or zone.
  */
 export function relativeDayLabel(timestamp: string, timeZone?: string, now = new Date()): string {
   const instant = new Date(timestamp);
@@ -40,8 +41,10 @@ export function relativeDayLabel(timestamp: string, timeZone?: string, now = new
 
   const zone = usableZone(timeZone);
   const day = calendarDay(instant, zone);
-  const days = Math.max(0, (calendarDay(now, zone).getTime() - day.getTime()) / MS_PER_DAY);
-  const label = days === 0 ? 'Today' : days === 1 ? 'Yesterday' : `${days} days ago`;
+  const days = (calendarDay(now, zone).getTime() - day.getTime()) / MS_PER_DAY;
+  const label = days < 0
+    ? 'Future date'
+    : days === 0 ? 'Today' : days === 1 ? 'Yesterday' : `${days} days ago`;
   const weekday = day.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
   return `${label}, ${weekday} ${day.toISOString().slice(0, 10)}`;
 }

@@ -41,6 +41,15 @@ test('a daylight-saving change does not shift the day count', () => {
   );
 });
 
+test('a date after today is never labelled Today', () => {
+  const now = new Date('2026-01-15T20:00:00Z'); // Thursday noon Pacific
+  assert.equal(relativeDayLabel('2026-01-16T20:00:00Z', ZONE, now), 'Future date, Fri 2026-01-16');
+  // One minute past local midnight is already tomorrow's date.
+  assert.equal(relativeDayLabel('2026-01-16T08:01:00Z', ZONE, now), 'Future date, Fri 2026-01-16');
+  // Later today still carries today's date, so the label and the date agree.
+  assert.equal(relativeDayLabel('2026-01-16T07:59:00Z', ZONE, now), 'Today, Thu 2026-01-15');
+});
+
 test('an unknown time zone falls back and an unreadable timestamp is reported, without throwing', () => {
   assert.match(relativeDayLabel('2026-01-20T18:00:00Z', 'Not/AZone'), /\d{4}-\d{2}-\d{2}$/);
   assert.equal(relativeDayLabel('not a date', ZONE), 'date not reported');

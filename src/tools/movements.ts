@@ -6,6 +6,7 @@ import {
   validateStringArray,
 } from '../utils/validation.js';
 import { MCPResponse } from '../types/index.js';
+import { TonalMCPError } from '../utils/error-handler.js';
 
 export async function searchMovements(
   client: TonalClient,
@@ -13,6 +14,14 @@ export async function searchMovements(
 ): Promise<MCPResponse> {
   // Validate every filter up front: a wrong type must be an error, not an empty result.
   const query = validateOptionalString(args?.query, 'query')?.trim();
+  if (query === '') {
+    // Skipping a blank query would return the whole catalog as if it had matched.
+    throw new TonalMCPError(
+      'query must not be blank; omit it to search by filters only',
+      'VALIDATION_ERROR',
+      400
+    );
+  }
   const muscleGroups = validateStringArray(args?.muscleGroups, 'muscleGroups');
   const equipment = validateStringArray(args?.equipment, 'equipment');
   const armAngles = validateStringArray(args?.armAngle, 'armAngle');

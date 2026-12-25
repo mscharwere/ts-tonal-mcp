@@ -117,6 +117,17 @@ test('search_movements matches the short name and combines query with other filt
   assert.match(combined, /Found 0 movements/);
 });
 
+test('search_movements refuses a blank query instead of returning the whole catalog', async () => {
+  const client = fakeClient({ getMovements: async () => MOVEMENTS });
+
+  for (const query of ['', '   ', '\t\n']) {
+    await assert.rejects(searchMovements(client, { query }), /query must not be blank/);
+    await assert.rejects(searchMovements(client, { query, pushPull: ['Pull'] }), /query must not be blank/);
+  }
+  // Leaving query out still searches by the other filters.
+  assert.match(reportText(await searchMovements(client, { pushPull: ['Pull'] })), /Found 1 movements/);
+});
+
 test('search_movements refuses a filter of the wrong type instead of returning nothing', async () => {
   const client = fakeClient({ getMovements: async () => MOVEMENTS });
 
