@@ -219,3 +219,107 @@ test('surfaces a client failure as a tool error, not a throw', async () => {
   assert.equal(response.isError, true);
   assert.match(reportText(response), /activity not found/);
 });
+
+const REST_MOVEMENT_ID = '00000000-0000-0000-0000-000000000005';
+const BENCH_ON_MACHINE = { ...BENCH_MOVEMENT, onMachine: true };
+const PLANK = { id: 'movement-plank', name: 'Plank', onMachine: false } as TonalMovement;
+const PULLDOWN = { id: 'movement-pulldown', name: 'Lat Pulldown', onMachine: true } as TonalMovement;
+const REST = { id: REST_MOVEMENT_ID, name: 'Rest', onMachine: false } as TonalMovement;
+
+async function setSections(
+  sets: Array<Partial<TonalWorkoutSetActivity>>,
+  movements: () => Promise<TonalMovement[]> = async () => [BENCH_ON_MACHINE, PLANK, PULLDOWN, REST]
+): Promise<string[]> {
+  const text = reportText(await getWorkoutActivityDetails(tonalClient({
+    getWorkoutActivityById: async () => activityDetail({
+      workoutSetActivity: sets.map(set => setActivity(set)),
+    }),
+    getMovements: movements,
+  }), { activityId: 'activity-1' }));
+  return text.split('\n### ').slice(1);
+}
+
+test('keeps every per-set line this report printed before the upstream merge', async () => {
+  const [section] = await setSections([{ duration: 40, baseWeight: 40, prescribedReps: 10 }]);
+
+  for (const field of [
+    'setGroup', 'blockNumber', 'repCount', 'repsInReserve', 'avgWeight', 'maxWeight',
+    'weightPercentage', 'totalOnMachineVolume / repCount, both cables', 'oneRepMax',
+    'totalOnMachineVolume', 'avgVelocity', 'romLengthIn', 'warmUp', 'dropSet', 'burnout',
+    'spotter', 'spotterMode', 'eccentric', 'chains',
+  ]) {
+    assert.ok(section.includes(`(${field}): `), `${field} must still be printed`);
+  }
+});
+
+test('adds the prescription, added load, flex, records and set duration when reported', async () => {
+  const [eccentric, chains] = await setSections([
+    {
+      duration: 40, prescribedReps: 8, prescribedDuration: 30, baseWeight: 50,
+      eccentric: true, eccentricWeight: 12.5, chains: false, chainsWeight: 6,
+      flex: true, prs: ['Strength', 'Power'],
+    },
+    { duration: 20, baseWeight: 40, eccentric: false, eccentricWeight: 10, chains: true, chainsWeight: 15 },
+  ]);
+
+  assert.match(eccentric, /^- Prescribed reps \(prescribedReps\): 8$/m);
+  assert.match(eccentric, /^- Prescribed duration \(prescribedDuration\): 30 seconds$/m);
+  assert.match(eccentric, /^- Base weight, per cable \(baseWeight\): 50 lb$/m);
+  assert.match(eccentric, /^- Added eccentric load, per cable \(eccentricWeight\): 12\.5 lb$/m);
+  assert.match(eccentric, /^- Smart Flex engaged \(flex\): yes$/m);
+  assert.match(eccentric, /^- Personal records \(prs\): Strength, Power$/m);
+  assert.match(eccentric, /^- Set duration \(duration\): 40 seconds$/m);
+  // A load is only added when its mode was on.
+  assert.doesNotMatch(eccentric, /chainsWeight/);
+  assert.match(chains, /^- Added chains load, per cable \(chainsWeight\): 15 lb$/m);
+  assert.doesNotMatch(chains, /eccentricWeight/);
+});
+
+test('leaves out values Tonal did not report, and zero prescriptions', async () => {
+  const [section] = await setSections([{ prescribedReps: 0, prescribedDuration: 0 }]);
+
+  assert.doesNotMatch(section, /Prescribed|Base weight|Added|Personal records|Set duration|Rest before/);
+});
+
+test('never prints the placeholder base weight of an off-machine, rest or skipped set', async () => {
+  const [plank, rest, skipped] = await setSections([
+    { movementId: PLANK.id, duration: 30, baseWeight: 5, avgWeight: 0 },
+    { movementId: REST_MOVEMENT_ID, duration: 30, baseWeight: 5, avgWeight: 0 },
+    { movementId: PULLDOWN.id, duration: 0, baseWeight: 40, avgWeight: 0 },
+  ]);
+
+  for (const section of [plank, rest, skipped]) {
+    assert.doesNotMatch(section, /Base weight/);
+  }
+
+  const [moved, still] = await setSections(
+    [{ duration: 30, baseWeight: 50, avgWeight: 51 }, { duration: 30, baseWeight: 5, avgWeight: 0 }],
+    async () => { throw new Error('catalog unavailable'); }
+  );
+  assert.match(moved, /Base weight/, 'without a catalog, a set that moved weight counts as on-machine');
+  assert.doesNotMatch(still, /Base weight/);
+});
+
+test('derives rest from the last working set, across skipped sets and Rest blocks', async () => {
+  const [first, skipped, rest, plank, overlapping, last] = await setSections([
+    { beginTime: '2026-09-01T12:00:00Z', endTime: '2026-09-01T12:00:40Z', duration: 40 },
+    { movementId: PULLDOWN.id, beginTime: '2026-09-01T11:00:00Z', endTime: '2026-09-01T11:00:00Z', duration: 0 },
+    { movementId: REST_MOVEMENT_ID, beginTime: '2026-09-01T12:00:40Z', endTime: '2026-09-01T12:01:10Z', duration: 30 },
+    { movementId: PLANK.id, beginTime: '2026-09-01T12:01:25Z', endTime: '2026-09-01T12:01:55Z', duration: 30 },
+    { beginTime: '2026-09-01T12:01:45Z', endTime: '2026-09-01T12:02:05Z', duration: 20 },
+    { beginTime: '2026-09-01T12:03:00Z', endTime: '2026-09-01T12:03:30Z', duration: 30 },
+  ]);
+
+  for (const section of [first, skipped, rest, overlapping]) {
+    assert.doesNotMatch(section, /Rest before set/);
+  }
+  assert.match(plank, /^- Rest before set \(derived\): 45 seconds$/m);
+  assert.match(last, /^- Rest before set \(derived\): 55 seconds$/m);
+});
+
+test('rounds sensor noise in weights but keeps the precision of a velocity', async () => {
+  const [section] = await setSections([{ avgWeight: 24.497495835495503, avgVelocity: 0.8734 }]);
+
+  assert.match(section, /\(avgWeight\): 24\.5 lb$/m);
+  assert.match(section, /\(avgVelocity\): 0\.873$/m);
+});

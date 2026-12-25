@@ -106,24 +106,28 @@ The server provides these tools for LLM interactions:
 |------|-------------|
 | `get_muscle_readiness` | Get current muscle readiness percentages for recovery planning |
 | `get_movements` | Browse Tonal movements/exercises, optionally filtered by muscle groups |
-| `search_movements` | Advanced search with 11+ filters (muscle groups, equipment, arm angle, skill level, etc.) |
-| `get_recent_workouts` | View recent workout history with separate wall-clock (`duration`) and time-under-tension (`timeUnderTension`) totals/averages, plus `workoutActivityId` values for `get_workout_activity_details` / `get_workout_summary` |
+| `search_movements` | Search by name (`query`) and 12 filters (muscle groups, equipment, arm angle, skill level, etc.) |
+| `get_recent_workouts` | View recent workout history, newest first, with the calendar day and local date of each workout, separate wall-clock (`duration`) and time-under-tension (`timeUnderTension`) totals/averages, plus `workoutActivityId` values for `get_workout_activity_details` / `get_workout_summary` |
 | `list_workout_activities` | List one page of the account's workout-activity history. **Pagination trap:** offset 0 is the OLDEST activities, not the newest -- use `get_recent_workouts` for recent-activity IDs |
-| `get_workout_activity_details` | Get one completed activity's performed sets, including which resistance mode was actually engaged per set (`chains`/`spotter`/`eccentric`/`burnout`), `repsInReserve`, `avgVelocity`, and per-cable weights with a derived total-load-per-rep figure alongside |
+| `get_workout_activity_details` | Get one completed activity's performed sets, including which resistance mode was actually engaged per set (`chains`/`spotter`/`eccentric`/`burnout`), `repsInReserve`, `avgVelocity`, and per-cable weights with a derived total-load-per-rep figure alongside. When Tonal reports them, also prescribed reps/duration, base weight with added eccentric or chains load, Smart Flex, personal records, set duration, and rest before the set |
 | `get_workout_summary` | Get Tonal's formatted summary for one completed activity: coach, target area, wall-clock `duration` vs `timeUnderTension`, and the per-movement breakdown |
 | `get_user_stats` | Get comprehensive fitness statistics and current streak |
 | `get_recent_progress` | Analyze recent progress including workout frequency and trends |
 | `list_custom_workouts` | List all your custom workouts created on Tonal |
 | `create_workout` | Create a new custom workout with exercises, sets, reps/duration, and block grouping |
-| `delete_custom_workout` | Delete a custom workout by name; requires `confirm: true` |
-| `get_custom_workout_details` | Get detailed information about a custom workout including all sets |
+| `delete_custom_workout` | Delete a custom workout by name or `workoutId`; requires `confirm: true` |
+| `get_custom_workout_details` | Get detailed information about a custom workout including all sets and their preset training modes |
 | `get_workout_for_editing` | Get the complete editable structure of an existing workout |
 | `update_workout` | Update an existing workout by replacing its full set list |
 | `estimate_workout_duration` | Estimate how long a prescribed workout will take, without creating or modifying anything |
 | `get_goal_metrics` | Get all weekly goal metrics (Volume, Work, Movement Quality Score, Strength Sets, Power Reps, Endurance Sets, Functional Strength Score) with current-week actual/target/range and a recent trend; optional `filter` by metric name. **Not** the app's headline Strength Score -- see `get_current_strength_scores`. (Replaces `get_strength_goal_progress`.) |
 | `get_current_strength_scores` | Get Tonal's headline per-region Strength Score (Upper Body, Core, Lower Body, Overall) -- the score shown in the app |
 | `get_strength_score_history` | Get per-workout Strength Score history; `days` is a calendar-day lookback (default `'all'`), not a row count; includes the oldest-to-newest change per region (Overall/Upper/Core/Lower) |
-| `get_tonal_achievements` | Get achievement progress, next milestones, and full earned-achievement history (most-recent-first) |
+| `get_tonal_achievements` | Get achievement progress, next milestones, and earned achievements (most-recent-first, `limit` defaults to 15), counting distinct achievements and repeat badges separately |
+
+### Choosing a workout
+
+`get_custom_workout_details`, `get_workout_for_editing`, `update_workout`, and `delete_custom_workout` take either `workoutName` (the exact title) or `workoutId` (from `list_custom_workouts`). Use `workoutId` when two workouts share a title. If both are passed they must match, and an ID that is not in the selected user's own workout list is refused.
 
 ### Per-set programming
 
@@ -147,7 +151,7 @@ The server provides these tools for LLM interactions:
 }
 ```
 
-Deletion also requires an explicit opt-in. Pass the exact workout name and `"confirm": true` to `delete_custom_workout`; requests without confirmation do not delete anything.
+Deletion also requires an explicit opt-in. Pass the exact workout name or its `workoutId`, and `"confirm": true`, to `delete_custom_workout`; requests without confirmation do not delete anything.
 
 ## Example Conversations
 
@@ -180,8 +184,11 @@ npm install
 # Build TypeScript
 npm run build
 
-# Type checking
+# Type checking (source and tests)
 npm run typecheck
+
+# Tests (never contact Tonal)
+npm test
 
 # Development mode (watch)
 npm run dev

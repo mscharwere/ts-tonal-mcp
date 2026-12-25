@@ -126,3 +126,25 @@ test('surfaces a client-level failure as isError rather than throwing', async ()
   assert.equal(response.isError, true);
   assert.match(reportText(response), /achievements service unavailable/);
 });
+
+test('limit bounds the list, defaults to 15, and never changes the totals', async () => {
+  const badges = Array.from({ length: 20 }, (_, index) =>
+    earned({ id: `e${index}`, name: 'Repeat Badge', createdAt: new Date(Date.UTC(2026, 0, index + 1)).toISOString() })
+  );
+  const client = tonalClient({
+    getAchievementStats: async () => ({ totalAchievements: 1, nextMilestones: [] }) as TonalAchievementStats,
+    getAchievements: async () => badges,
+  });
+
+  for (const [args, shown] of [[undefined, 15], [{ limit: 3 }, 3], [{ limit: 50 }, 20]] as const) {
+    const text = reportText(await getTonalAchievements(client, args));
+    assert.equal(text.match(/^- \*\*Repeat Badge\*\*/gm)?.length, shown);
+    assert.match(text, /Total Achievements Earned\*\* \(distinct\): 1\n/);
+    assert.match(text, /Times Earned\*\* \(including repeat badges\): 20\n/);
+    assert.equal(/and \d+ more/.test(text), shown < 20);
+  }
+
+  const refused = await getTonalAchievements(client, { limit: '10' });
+  assert.equal(refused.isError, true);
+  assert.match(reportText(refused), /limit must be a positive integer/);
+});
