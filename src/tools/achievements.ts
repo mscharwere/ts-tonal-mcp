@@ -2,8 +2,9 @@ import TonalClient from '@dlwiest/ts-tonal-client';
 import type { TonalAchievementStats, TonalEarnedAchievement } from '@dlwiest/ts-tonal-client';
 import { MCPResponse } from '../types/index.js';
 import { handleToolError } from '../utils/error-handler.js';
+import { validateOptionalPositiveInteger } from '../utils/validation.js';
 
-const EARNED_DISPLAY_LIMIT = 15;
+const DEFAULT_EARNED_LIMIT = 15;
 
 /**
  * Wraps TonalClient#getAchievements() and #getAchievementStats() in a single compacted view --
@@ -17,17 +18,24 @@ const EARNED_DISPLAY_LIMIT = 15;
  * client version ever drops all timestamp fields from the type, that limitation should be noted
  * here plainly rather than silently presenting arbitrary order as chronological.
  */
-export async function getTonalAchievements(client: TonalClient): Promise<MCPResponse> {
+export async function getTonalAchievements(
+  client: TonalClient,
+  args?: Record<string, unknown>
+): Promise<MCPResponse> {
   try {
+    const limit = validateOptionalPositiveInteger(args?.limit, 'limit') ?? DEFAULT_EARNED_LIMIT;
     const [stats, earned]: [TonalAchievementStats, TonalEarnedAchievement[]] = await Promise.all([
       client.getAchievementStats(),
       client.getAchievements(),
     ]);
 
-    let report = `# 🏆 Tonal Achievements\n\n`;
+    let report = `# Tonal Achievements\n\n`;
 
     report += `## Progress\n`;
-    report += `- **Total Achievements Earned**: ${stats.totalAchievements}\n\n`;
+    // totalAchievements counts distinct achievements; the earned list repeats a badge once per
+    // time it was earned, so the two numbers legitimately differ.
+    report += `- **Total Achievements Earned** (distinct): ${stats.totalAchievements}\n`;
+    report += `- **Times Earned** (including repeat badges): ${earned.length}\n\n`;
 
     if (stats.nextMilestones.length > 0) {
       report += `## Next Milestones\n`;
@@ -49,13 +57,13 @@ export async function getTonalAchievements(client: TonalClient): Promise<MCPResp
     );
 
     report += `## Recently Earned (${sorted.length} total, most recent first)\n`;
-    sorted.slice(0, EARNED_DISPLAY_LIMIT).forEach(achievement => {
+    sorted.slice(0, limit).forEach(achievement => {
       const category = achievement.achievement?.achievementCategory?.name;
       report += `- **${achievement.name}** -- ${achievement.createdAt}${category ? ` (${category})` : ''}\n`;
     });
 
-    if (sorted.length > EARNED_DISPLAY_LIMIT) {
-      report += `\n_...and ${sorted.length - EARNED_DISPLAY_LIMIT} more._\n`;
+    if (sorted.length > limit) {
+      report += `\n_...and ${sorted.length - limit} more._\n`;
     }
 
     return { content: [{ type: 'text' as const, text: report }] };

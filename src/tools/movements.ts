@@ -1,31 +1,48 @@
 import TonalClient from '@dlwiest/ts-tonal-client';
-import { validateStringArray } from '../utils/validation.js';
+import {
+  validateNumberArray,
+  validateOptionalBoolean,
+  validateOptionalString,
+  validateStringArray,
+} from '../utils/validation.js';
 import { MCPResponse } from '../types/index.js';
 
-interface MovementFilters {
-  muscleGroups?: string[];
-  equipment?: string[];      // Maps to offMachineAccessory
-  armAngle?: string[];
-  bodyRegion?: string[];
-  pushPull?: string[];
-  family?: string[];
-  onMachine?: boolean;
-  inFreeLift?: boolean;
-  skillLevel?: number[];
-  isBilateral?: boolean;
-  isAlternating?: boolean;
-  isTwoSided?: boolean;
-}
+export async function searchMovements(
+  client: TonalClient,
+  args?: Record<string, unknown>
+): Promise<MCPResponse> {
+  // Validate every filter up front: a wrong type must be an error, not an empty result.
+  const query = validateOptionalString(args?.query, 'query')?.trim();
+  const muscleGroups = validateStringArray(args?.muscleGroups, 'muscleGroups');
+  const equipment = validateStringArray(args?.equipment, 'equipment');
+  const armAngles = validateStringArray(args?.armAngle, 'armAngle');
+  const bodyRegions = validateStringArray(args?.bodyRegion, 'bodyRegion');
+  const pushPulls = validateStringArray(args?.pushPull, 'pushPull');
+  const families = validateStringArray(args?.family, 'family');
+  const onMachine = validateOptionalBoolean(args?.onMachine, 'onMachine');
+  const inFreeLift = validateOptionalBoolean(args?.inFreeLift, 'inFreeLift');
+  const skillLevel = validateNumberArray(args?.skillLevel, 'skillLevel');
+  const isBilateral = validateOptionalBoolean(args?.isBilateral, 'isBilateral');
+  const isAlternating = validateOptionalBoolean(args?.isAlternating, 'isAlternating');
+  const isTwoSided = validateOptionalBoolean(args?.isTwoSided, 'isTwoSided');
 
-export async function searchMovements(client: TonalClient, args?: MovementFilters): Promise<MCPResponse> {
   const movements = await client.getMovements();
 
   let filteredMovements = movements;
   const appliedFilters: string[] = [];
 
+  // Apply name filter
+  if (query) {
+    const needle = query.toLowerCase();
+    filteredMovements = filteredMovements.filter(movement =>
+      movement.name.toLowerCase().includes(needle) ||
+      movement.shortName?.toLowerCase().includes(needle)
+    );
+    appliedFilters.push(`Query: ${query}`);
+  }
+
   // Apply muscle group filter
-  if (args?.muscleGroups && args.muscleGroups.length > 0) {
-    const muscleGroups = validateStringArray(args.muscleGroups, 'muscleGroups');
+  if (muscleGroups.length > 0) {
     filteredMovements = filteredMovements.filter(movement =>
       muscleGroups.some(targetGroup =>
         movement.muscleGroups.some(mg =>
@@ -37,11 +54,10 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
   }
 
   // Apply equipment filter (checks both offMachineAccessory and onMachineInfo.accessory)
-  if (args?.equipment && args.equipment.length > 0) {
-    const equipment = validateStringArray(args.equipment, 'equipment');
+  if (equipment.length > 0) {
     filteredMovements = filteredMovements.filter(movement => {
       const offMachineAcc = movement.offMachineAccessory?.toLowerCase() || '';
-      const onMachineAcc = (movement as any).onMachineInfo?.accessory?.toLowerCase() || '';
+      const onMachineAcc = movement.onMachineInfo?.accessory?.toLowerCase() || '';
       return equipment.some(eq => {
         const eqLower = eq.toLowerCase();
         return offMachineAcc.includes(eqLower) || onMachineAcc.includes(eqLower);
@@ -51,10 +67,9 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
   }
 
   // Apply arm angle filter
-  if (args?.armAngle && args.armAngle.length > 0) {
-    const armAngles = validateStringArray(args.armAngle, 'armAngle');
+  if (armAngles.length > 0) {
     filteredMovements = filteredMovements.filter(movement => {
-      const armAngleValue = (movement as any).onMachineInfo?.armAngle;
+      const armAngleValue = movement.onMachineInfo?.armAngle;
       if (!armAngleValue) return false;
       return armAngles.some(angle =>
         armAngleValue.toLowerCase().includes(angle.toLowerCase())
@@ -64,8 +79,7 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
   }
 
   // Apply body region filter
-  if (args?.bodyRegion && args.bodyRegion.length > 0) {
-    const bodyRegions = validateStringArray(args.bodyRegion, 'bodyRegion');
+  if (bodyRegions.length > 0) {
     filteredMovements = filteredMovements.filter(movement => {
       if (!movement.bodyRegion) return false;
       return bodyRegions.some(region =>
@@ -76,8 +90,7 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
   }
 
   // Apply push/pull filter
-  if (args?.pushPull && args.pushPull.length > 0) {
-    const pushPulls = validateStringArray(args.pushPull, 'pushPull');
+  if (pushPulls.length > 0) {
     filteredMovements = filteredMovements.filter(movement => {
       if (!movement.pushPull) return false;
       return pushPulls.some(pp =>
@@ -88,8 +101,7 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
   }
 
   // Apply family filter
-  if (args?.family && args.family.length > 0) {
-    const families = validateStringArray(args.family, 'family');
+  if (families.length > 0) {
     filteredMovements = filteredMovements.filter(movement => {
       if (!movement.family && !movement.familyDisplay) return false;
       return families.some(fam => {
@@ -103,55 +115,55 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
   }
 
   // Apply onMachine filter
-  if (args?.onMachine !== undefined) {
+  if (onMachine !== undefined) {
     filteredMovements = filteredMovements.filter(movement =>
-      movement.onMachine === args.onMachine
+      movement.onMachine === onMachine
     );
-    appliedFilters.push(`On Machine: ${args.onMachine ? 'Yes' : 'No'}`);
+    appliedFilters.push(`On Machine: ${onMachine ? 'Yes' : 'No'}`);
   }
 
   // Apply inFreeLift filter
-  if (args?.inFreeLift !== undefined) {
+  if (inFreeLift !== undefined) {
     filteredMovements = filteredMovements.filter(movement =>
-      movement.inFreeLift === args.inFreeLift
+      movement.inFreeLift === inFreeLift
     );
-    appliedFilters.push(`In Free Lift: ${args.inFreeLift ? 'Yes' : 'No'}`);
+    appliedFilters.push(`In Free Lift: ${inFreeLift ? 'Yes' : 'No'}`);
   }
 
   // Apply skill level filter
-  if (args?.skillLevel && args.skillLevel.length > 0) {
+  if (skillLevel.length > 0) {
     filteredMovements = filteredMovements.filter(movement =>
-      args.skillLevel!.includes(movement.skillLevel)
+      skillLevel.includes(movement.skillLevel)
     );
-    appliedFilters.push(`Skill Level: ${args.skillLevel.join(', ')}`);
+    appliedFilters.push(`Skill Level: ${skillLevel.join(', ')}`);
   }
 
   // Apply isBilateral filter
-  if (args?.isBilateral !== undefined) {
+  if (isBilateral !== undefined) {
     filteredMovements = filteredMovements.filter(movement =>
-      movement.isBilateral === args.isBilateral
+      movement.isBilateral === isBilateral
     );
-    appliedFilters.push(`Bilateral: ${args.isBilateral ? 'Yes' : 'No'}`);
+    appliedFilters.push(`Bilateral: ${isBilateral ? 'Yes' : 'No'}`);
   }
 
   // Apply isAlternating filter
-  if (args?.isAlternating !== undefined) {
+  if (isAlternating !== undefined) {
     filteredMovements = filteredMovements.filter(movement =>
-      movement.isAlternating === args.isAlternating
+      movement.isAlternating === isAlternating
     );
-    appliedFilters.push(`Alternating: ${args.isAlternating ? 'Yes' : 'No'}`);
+    appliedFilters.push(`Alternating: ${isAlternating ? 'Yes' : 'No'}`);
   }
 
   // Apply isTwoSided filter
-  if (args?.isTwoSided !== undefined) {
+  if (isTwoSided !== undefined) {
     filteredMovements = filteredMovements.filter(movement =>
-      movement.isTwoSided === args.isTwoSided
+      movement.isTwoSided === isTwoSided
     );
-    appliedFilters.push(`Two-Sided: ${args.isTwoSided ? 'Yes' : 'No'}`);
+    appliedFilters.push(`Two-Sided: ${isTwoSided ? 'Yes' : 'No'}`);
   }
 
   // Build report
-  let report = `# 🔍 Movement Search Results\n\n`;
+  let report = `# Movement Search Results\n\n`;
 
   if (appliedFilters.length > 0) {
     report += `**Found ${filteredMovements.length} movements** (out of ${movements.length} total)\n\n`;
@@ -203,11 +215,11 @@ export async function searchMovements(client: TonalClient, args?: MovementFilter
             metadata.push(`Equipment: ${movement.offMachineAccessory}`);
           }
           // Show on-machine accessory
-          const onMachineAccessory = (movement as any).onMachineInfo?.accessory;
-          if (onMachineAccessory && !movement.offMachineAccessory) {
+          const onMachineAccessory = movement.onMachineInfo?.accessory;
+          if (onMachineAccessory && onMachineAccessory !== 'None') {
             metadata.push(`Accessory: ${onMachineAccessory}`);
           }
-          const armAngleValue = (movement as any).onMachineInfo?.armAngle;
+          const armAngleValue = movement.onMachineInfo?.armAngle;
           if (armAngleValue) {
             metadata.push(`Arm Angle: ${armAngleValue}`);
           }
