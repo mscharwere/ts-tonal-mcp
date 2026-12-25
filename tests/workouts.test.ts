@@ -68,9 +68,9 @@ test('handles an empty workout history without throwing', async () => {
 test('respects the limit argument', async () => {
   const client = tonalClient({
     getActivitySummaries: async () => [
-      activitySummary({ id: 'activity-1' }),
-      activitySummary({ id: 'activity-2' }),
-      activitySummary({ id: 'activity-3' }),
+      activitySummary({ id: 'activity-1', timestamp: '2026-01-03T12:00:00Z' }),
+      activitySummary({ id: 'activity-2', timestamp: '2026-01-02T12:00:00Z' }),
+      activitySummary({ id: 'activity-3', timestamp: '2026-01-01T12:00:00Z' }),
     ],
   });
 
