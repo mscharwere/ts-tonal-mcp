@@ -1,19 +1,18 @@
 import TonalClient from '@dlwiest/ts-tonal-client';
+import { newestFirst, relativeDayLabel } from '../utils/relative-day.js';
 import { validateOptionalLimit } from '../utils/validation.js';
 import { MCPResponse } from '../types/index.js';
 import { activityTitle, isExternalActivity } from '../utils/activity-summaries.js';
-import type { ActivitySummary } from '../utils/activity-summaries.js';
 
-export async function getRecentWorkouts(client: TonalClient, args?: { limit?: number }): Promise<MCPResponse> {
+export async function getRecentWorkouts(client: TonalClient, args?: Record<string, unknown>): Promise<MCPResponse> {
   const limit = validateOptionalLimit(args?.limit);
   // Use activity summaries for completed workout data
-  const activities: ActivitySummary[] = await client.getActivitySummaries();
-  const recentActivities = activities.slice(0, limit);
+  const recentActivities = newestFirst(await client.getActivitySummaries()).slice(0, limit);
   
-  let report = `# 🏋️ Recent Workouts\n\n`;
+  let report = `# Recent Workouts\n\n`;
 
   if (recentActivities.length === 0) {
-    report += `No recent workouts found. Time to get moving! 💪\n`;
+    report += `No recent workouts found.\n`;
     return {
       content: [{ type: 'text' as const, text: report }],
     };
@@ -50,10 +49,7 @@ export async function getRecentWorkouts(client: TonalClient, args?: { limit?: nu
   report += `## Workout History\n\n`;
 
   recentActivities.forEach(activity => {
-    const date = new Date(activity.timestamp);
-    const daysAgo = Math.floor((Date.now() - date.getTime()) / (1000 * 60 * 60 * 24));
-    const timeAgo = daysAgo === 0 ? 'Today' : daysAgo === 1 ? 'Yesterday' : `${daysAgo} days ago`;
-    
+    const timeAgo = relativeDayLabel(activity.timestamp, activity.timeZone);
     const wallClockDuration = Math.round(activity.duration / 60);
 
     if (isExternalActivity(activity)) {
