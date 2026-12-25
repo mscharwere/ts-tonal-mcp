@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import type TonalClient from '@dlwiest/ts-tonal-client';
 import type { TonalActivitySummary } from '@dlwiest/ts-tonal-client';
-import { getRecentProgress } from '../src/tools/user-stats.js';
+import { getRecentProgress, getUserStats } from '../src/tools/user-stats.js';
 import type { MCPResponse } from '../src/types/index.js';
 
 function fakeClient(methods: Record<string, unknown>): TonalClient {
@@ -73,5 +73,47 @@ test('labels imported activities in recent activity instead of rendering an unde
 
   assert.match(text, /^1\. \*\*External activity: walking \(Apple Watch\)\*\* \(/m);
   assert.match(text, /^2\. \*\*Upper Body Builder\*\* \(/m);
-  assert.doesNotMatch(text, /undefined/);
+  assert.match(text, /^   - External \| 45 min$/m);
+  assert.doesNotMatch(text, /undefined|\b0 lbs/);
+});
+
+test('recent progress labels activities by calendar day, newest first', async (t) => {
+  t.after(() => mock.timers.reset());
+  // Thursday 7 AM Pacific.
+  mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-15T15:00:00Z') });
+  const older = { ...ACTIVITY, name: 'Older Session', timestamp: '2026-01-11T01:00:00Z' };
+  const newer = { ...ACTIVITY, name: 'Newer Session', timestamp: '2026-01-15T02:00:00Z' };
+
+  const text = reportText(await getRecentProgress(fakeClient({
+    getDailyMetrics: async () => [],
+    getActivitySummaries: async () => [older, newer],
+  })));
+
+  assert.match(text, /^1\. \*\*Newer Session\*\* \(Yesterday, Wed 2026-01-14\)$/m);
+  assert.match(text, /^2\. \*\*Older Session\*\* \(5 days ago, Sat 2026-01-10\)$/m);
+});
+
+test('recent progress reports zero rather than NaN when Tonal returns no daily metrics', async () => {
+  const text = reportText(await getRecentProgress(fakeClient({
+    getDailyMetrics: async () => [],
+    getActivitySummaries: async () => [],
+  })));
+
+  assert.match(text, /Workout Days\*\*: 0 out of 0 \(0\.0%\)/);
+  assert.doesNotMatch(text, /NaN/);
+});
+
+test('user stats omit the personal-best percentage instead of dividing by zero', async () => {
+  const stats = (maxStreak: number) => getUserStats(fakeClient({
+    getUserInfo: async () => ({ firstName: 'A', lastName: 'B', level: 'INTERMEDIATE', location: '' }),
+    getUserStatistics: async () => ({
+      workouts: { total: 1, totalDuration: 3_600 },
+      volume: { total: 1_000, avgVolumePerWorkout: 1_000 },
+      movements: { total: 5 },
+    }),
+    getCurrentStreak: async () => ({ currentStreak: 1, maxStreak }),
+  }));
+
+  assert.doesNotMatch(reportText(await stats(0)), /Infinity|Progress to PB/);
+  assert.match(reportText(await stats(4)), /Progress to PB\*\*: 25%/);
 });

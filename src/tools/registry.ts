@@ -225,10 +225,17 @@ const fitnessTools: MCPToolDefinition[] = [
   },
   {
     name: 'get_tonal_achievements',
-    description: 'Get Tonal achievement progress (total earned, next milestones) and the full earned-achievement history, most-recent-first. Compacted view intended for a future motivational dashboard tile.',
+    description: 'Get Tonal achievement progress (distinct achievements earned, times earned including repeat badges, next milestones) and earned achievements, most-recent-first. Compacted view intended for a future motivational dashboard tile.',
     inputSchema: {
       type: 'object',
-      properties: { ...userProperty },
+      properties: {
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          description: 'How many earned achievements to list, newest first (default 15). The totals are always reported.',
+        },
+        ...userProperty,
+      },
       required: [],
     },
     annotations: {
@@ -243,13 +250,15 @@ const fitnessTools: MCPToolDefinition[] = [
 const workoutTools: MCPToolDefinition[] = [
   {
     name: 'get_recent_workouts',
-    description: 'Get recent workout history with wall-clock (duration) and time-under-tension (timeUnderTension) stats plus workoutActivityId values for use with get_workout_activity_details or get_workout_summary. Activities imported from other apps are labelled as external and left out of the summary totals; they have no Tonal activity detail.',
+    description: 'Get recent workout history, newest first, with the local calendar date of each workout, wall-clock (duration) and time-under-tension (timeUnderTension) stats plus workoutActivityId values for use with get_workout_activity_details or get_workout_summary. Activities imported from other apps are labelled as external and left out of the summary totals; they have no Tonal activity detail.',
     inputSchema: {
       type: 'object',
       properties: {
         limit: {
-          type: 'number',
-          description: 'Number of recent workouts to retrieve (default: 10)',
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Number of recent workouts to retrieve (default: 10, max: 100)',
         },
         ...userProperty,
       },
@@ -292,7 +301,7 @@ const workoutTools: MCPToolDefinition[] = [
   },
   {
     name: 'get_workout_activity_details',
-    description: "Get one completed activity's performed sets in original order, with catalog-resolved movement names, per-set weight/reps/one-rep-max/volume/range-of-motion, AND the resistance-mode fields that were actually engaged per set (chains, spotter, spotterMode, eccentric, burnout), plus repsInReserve, avgVelocity, warmUp/dropSet flags, and weightPercentage. Weight fields are per-cable pounds as Tonal reports them; a derived total-load-per-rep figure (totalOnMachineVolume / repCount) is reported alongside so a two-cable lift's real load isn't misread as the per-cable number. Get an activityId from get_recent_workouts (recent) or list_workout_activities (any page).",
+    description: "Get one completed activity's performed sets in original order, with catalog-resolved movement names, per-set weight/reps/one-rep-max/volume/range-of-motion, AND the resistance-mode fields that were actually engaged per set (chains, spotter, spotterMode, eccentric, burnout), plus repsInReserve, avgVelocity, warmUp/dropSet flags, and weightPercentage. When Tonal reports them, sets also include prescribed reps and duration, base weight with added eccentric or chains load, Smart Flex, personal-record categories, set duration, and rest before the set (derived from set timestamps). Weight fields are per-cable pounds as Tonal reports them; a derived total-load-per-rep figure (totalOnMachineVolume / repCount) is reported alongside so a two-cable lift's real load isn't misread as the per-cable number. Get an activityId from get_recent_workouts (recent) or list_workout_activities (any page).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -346,13 +355,17 @@ const workoutTools: MCPToolDefinition[] = [
   },
   {
     name: 'delete_custom_workout',
-    description: 'Permanently delete a custom workout by exact name after explicit confirmation',
+    description: 'Permanently delete a custom workout by exact name (or workoutId) after explicit confirmation',
     inputSchema: {
       type: 'object',
       properties: {
         workoutName: {
           type: 'string',
-          description: 'The exact name of the workout to delete',
+          description: 'The exact name of the workout to delete. Pass this or workoutId.',
+        },
+        workoutId: {
+          type: 'string',
+          description: 'The workoutId from list_custom_workouts. Needed when several workouts share a name. If workoutName is also given, the two must match.',
         },
         confirm: {
           type: 'boolean',
@@ -360,7 +373,7 @@ const workoutTools: MCPToolDefinition[] = [
         },
         ...userProperty,
       },
-      required: ['workoutName', 'confirm'],
+      required: ['confirm'],
     },
     annotations: {
       readOnlyHint: false,
@@ -376,11 +389,15 @@ const workoutTools: MCPToolDefinition[] = [
       properties: {
         workoutName: {
           type: 'string',
-          description: 'The exact name of the workout to view',
+          description: 'The exact name of the workout to view. Pass this or workoutId.',
+        },
+        workoutId: {
+          type: 'string',
+          description: 'The workoutId from list_custom_workouts. Needed when several workouts share a name. If workoutName is also given, the two must match.',
         },
         ...userProperty,
       },
-      required: ['workoutName'],
+      required: [],
     },
     annotations: {
       readOnlyHint: true,
@@ -425,11 +442,15 @@ const workoutTools: MCPToolDefinition[] = [
       properties: {
         workoutName: {
           type: 'string',
-          description: 'The exact name of the workout to fetch for editing',
+          description: 'The exact name of the workout to fetch for editing. Pass this or workoutId.',
+        },
+        workoutId: {
+          type: 'string',
+          description: 'The workoutId from list_custom_workouts. Needed when several workouts share a name. If workoutName is also given, the two must match.',
         },
         ...userProperty,
       },
-      required: ['workoutName'],
+      required: [],
     },
     annotations: {
       readOnlyHint: true,
@@ -445,7 +466,11 @@ const workoutTools: MCPToolDefinition[] = [
       properties: {
         workoutName: {
           type: 'string',
-          description: 'The name of the workout to update',
+          description: 'The name of the workout to update. Pass this or workoutId.',
+        },
+        workoutId: {
+          type: 'string',
+          description: 'The workoutId from list_custom_workouts. Needed when several workouts share a name. If workoutName is also given, the two must match.',
         },
         title: {
           type: 'string',
@@ -462,7 +487,7 @@ const workoutTools: MCPToolDefinition[] = [
         },
         ...userProperty,
       },
-      required: ['workoutName', 'exercises'],
+      required: ['exercises'],
     },
     annotations: {
       readOnlyHint: false,
@@ -520,10 +545,14 @@ const movementTools: MCPToolDefinition[] = [
   },
   {
     name: 'search_movements',
-    description: 'Advanced search for Tonal movements with multiple filter options including muscle groups, equipment, arm angle, body region, push/pull, skill level, and movement characteristics',
+    description: 'Advanced search for Tonal movements with multiple filter options including name query, muscle groups, equipment, arm angle, body region, push/pull, skill level, and movement characteristics',
     inputSchema: {
       type: 'object',
       properties: {
+        query: {
+          type: 'string',
+          description: 'Case-insensitive text to find in the movement name or short name (e.g., "bench", "row", "hamstring curl")',
+        },
         muscleGroups: {
           type: 'array',
           items: { type: 'string' },

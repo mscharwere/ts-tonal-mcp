@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import type TonalClient from '@dlwiest/ts-tonal-client';
 import type { TonalActivitySummary } from '@dlwiest/ts-tonal-client';
 import { getRecentWorkouts } from '../src/tools/workouts.js';
@@ -68,9 +68,9 @@ test('handles an empty workout history without throwing', async () => {
 test('respects the limit argument', async () => {
   const client = tonalClient({
     getActivitySummaries: async () => [
-      activitySummary({ id: 'activity-1' }),
-      activitySummary({ id: 'activity-2' }),
-      activitySummary({ id: 'activity-3' }),
+      activitySummary({ id: 'activity-1', timestamp: '2026-01-03T12:00:00Z' }),
+      activitySummary({ id: 'activity-2', timestamp: '2026-01-02T12:00:00Z' }),
+      activitySummary({ id: 'activity-3', timestamp: '2026-01-01T12:00:00Z' }),
     ],
   });
 
@@ -194,4 +194,48 @@ test('does not mention external activities when there are none', async () => {
   }), { limit: 1 }));
 
   assert.doesNotMatch(text, /External Activities:/);
+});
+
+// Driven through the tool, not only the helper: a tool that went back to counting 24-hour
+// blocks would leave the helper's own tests green.
+test('labels workouts by calendar day in their own time zone and prints the date', async (t) => {
+  t.after(() => mock.timers.reset());
+  const rows = [
+    { at: '2026-01-15T02:00:00Z', readAt: '2026-01-15T15:00:00Z', label: 'Yesterday, Wed 2026-01-14' },
+    { at: '2026-01-17T00:00:00Z', readAt: '2026-01-19T15:00:00Z', label: '3 days ago, Fri 2026-01-16' },
+    { at: '2026-01-18T01:00:00Z', readAt: '2026-01-22T15:00:00Z', label: '5 days ago, Sat 2026-01-17' },
+  ];
+
+  for (const { at, readAt, label } of rows) {
+    mock.timers.reset();
+    mock.timers.enable({ apis: ['Date'], now: new Date(readAt) });
+    const text = reportText(await getRecentWorkouts(tonalClient({
+      getActivitySummaries: async () => [
+        activitySummary({ timestamp: at, timeZone: 'America/Los_Angeles' }),
+      ],
+    })));
+    assert.ok(text.includes(`**Full Body** (${label})`), `expected "${label}" in:\n${text}`);
+  }
+});
+
+test('sorts newest first before applying the limit', async () => {
+  const text = reportText(await getRecentWorkouts(tonalClient({
+    getActivitySummaries: async () => [
+      activitySummary({ id: 'oldest', timestamp: '2026-01-01T12:00:00Z' }),
+      activitySummary({ id: 'newest', timestamp: '2026-01-09T12:00:00Z' }),
+      activitySummary({ id: 'middle', timestamp: '2026-01-05T12:00:00Z' }),
+    ],
+  }), { limit: 2 }));
+
+  assert.deepEqual(text.match(/workoutActivityId: \w+/g), [
+    'workoutActivityId: newest',
+    'workoutActivityId: middle',
+  ]);
+});
+
+test('refuses a limit that is not a positive integer', async () => {
+  const client = tonalClient({ getActivitySummaries: async () => [activitySummary()] });
+  for (const limit of ['10', 0, -1, 1.5]) {
+    await assert.rejects(getRecentWorkouts(client, { limit }), /limit must be a positive integer/);
+  }
 });

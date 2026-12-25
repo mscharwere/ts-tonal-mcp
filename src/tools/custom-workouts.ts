@@ -52,10 +52,85 @@ async function getAllUserWorkouts(client: TonalClient): Promise<TonalWorkout[]> 
   );
 }
 
+function normalizeTitle(title: string): string {
+  return title.trim().toLowerCase();
+}
+
+function errorResponse(text: string): MCPResponse {
+  return { content: [{ type: 'text' as const, text }], isError: true };
+}
+
+/** An optional string that, when supplied, must not be blank. */
+function validateOptionalIdentifier(value: unknown, fieldName: string): string | undefined {
+  return value === undefined ? undefined : validateRequiredString(value, fieldName);
+}
+
 export async function findWorkoutByName(client: TonalClient, name: string): Promise<TonalWorkout[]> {
-  const normalizedName = name.trim().toLowerCase();
+  const normalizedName = normalizeTitle(name);
   const workouts = await getAllUserWorkouts(client);
-  return workouts.filter(workout => workout.title.toLowerCase() === normalizedName);
+  return workouts.filter(workout => normalizeTitle(workout.title) === normalizedName);
+}
+
+export type ResolvedWorkout = { workout: TonalWorkout } | { response: MCPResponse };
+
+/**
+ * Resolves the custom workout a tool call targets: by `workoutId` when given, otherwise by
+ * exact `workoutName`. A name shared by several workouts returns their IDs so the caller can
+ * pick one with `workoutId`. When both are given they must agree, so a mistyped ID can never
+ * act on a different workout than the one named.
+ *
+ * The ID is looked up in this account's own workout list, never sent to Tonal unchecked, so
+ * another account's workout ID is refused.
+ */
+export async function resolveCustomWorkout(
+  client: TonalClient,
+  args?: Record<string, unknown>
+): Promise<ResolvedWorkout> {
+  const workoutId = validateOptionalIdentifier(args?.workoutId, 'workoutId');
+  const workoutName = validateOptionalIdentifier(args?.workoutName, 'Workout name');
+
+  if (workoutId !== undefined) {
+    const workout = (await getAllUserWorkouts(client)).find(({ id }) => id === workoutId);
+    if (!workout) {
+      return {
+        response: errorResponse(
+          `❌ No custom workout found with workoutId "${workoutId}" on this account.\n\nUse the list_custom_workouts tool to see available workouts and their IDs.`
+        ),
+      };
+    }
+    if (workoutName !== undefined && normalizeTitle(workout.title) !== normalizeTitle(workoutName)) {
+      return {
+        response: errorResponse(
+          `❌ workoutId "${workoutId}" is "${workout.title}", not "${workoutName}".\n\nPass only one of them, or make them match.`
+        ),
+      };
+    }
+    return { workout };
+  }
+
+  if (workoutName === undefined) {
+    throw new TonalMCPError('Pass workoutName or workoutId', 'VALIDATION_ERROR', 400);
+  }
+
+  const matchingWorkouts = await findWorkoutByName(client, workoutName);
+  if (matchingWorkouts.length === 0) {
+    return {
+      response: errorResponse(
+        `❌ No custom workout found with name "${workoutName}".\n\nUse the list_custom_workouts tool to see available workouts.`
+      ),
+    };
+  }
+  if (matchingWorkouts.length > 1) {
+    const workoutList = matchingWorkouts
+      .map(workout => `- ${workout.title} (workoutId: ${workout.id}, created ${new Date(workout.createdAt).toLocaleDateString()})`)
+      .join('\n');
+    return {
+      response: errorResponse(
+        `❌ Multiple workouts found with name "${workoutName}":\n${workoutList}\n\nPass workoutId to choose one.`
+      ),
+    };
+  }
+  return { workout: matchingWorkouts[0] };
 }
 
 export async function listCustomWorkouts(client: TonalClient): Promise<MCPResponse> {
@@ -69,13 +144,13 @@ export async function listCustomWorkouts(client: TonalClient): Promise<MCPRespon
   // Keep list output bounded.
   const customWorkouts = allWorkouts.slice(0, WORKOUT_LIST_LIMIT);
 
-  let report = `# 🏗️ Your Custom Workouts\n\n`;
+  let report = `# Custom Workouts\n\n`;
   report += allWorkouts.length > customWorkouts.length
     ? `Found ${allWorkouts.length} custom workouts (showing the ${customWorkouts.length} most recent)\n\n`
     : `Found ${allWorkouts.length} custom workouts\n\n`;
 
   if (customWorkouts.length === 0) {
-    report += `No custom workouts found. Create your own workouts on the Tonal!\n`;
+    report += `No custom workouts found.\n`;
     return {
       content: [{ type: 'text' as const, text: report }],
     };
@@ -94,11 +169,11 @@ export async function listCustomWorkouts(client: TonalClient): Promise<MCPRespon
       report += `- **Description**: ${workout.description}\n`;
     }
     
-    report += `- **ID**: \`${workout.id}\`\n`;
+    report += `- **workoutId**: \`${workout.id}\`\n`;
     report += `\n`;
   });
 
-  report += `\n💡 **Tip**: To delete a workout, use the exact title in quotes.\n`;
+  report += `\nPass a workout's exact title as workoutName to view, edit, or delete it, or its workoutId when two workouts share a title.\n`;
   report += `Set counts are in get_custom_workout_details.\n`;
 
   return {
@@ -110,33 +185,11 @@ export async function deleteCustomWorkout(
   client: TonalClient,
   args?: Record<string, unknown>
 ): Promise<MCPResponse> {
-  const workoutName = validateRequiredString(args?.workoutName, 'Workout name');
-  const matchingWorkouts = await findWorkoutByName(client, workoutName);
-
-  if (matchingWorkouts.length === 0) {
-    return {
-      content: [{
-        type: 'text' as const,
-        text: `❌ No custom workout found with name "${workoutName}".\n\nUse the list_custom_workouts tool to see available workouts.`,
-      }],
-      isError: true,
-    };
+  const resolved = await resolveCustomWorkout(client, args);
+  if ('response' in resolved) {
+    return resolved.response;
   }
-
-  if (matchingWorkouts.length > 1) {
-    const workoutList = matchingWorkouts
-      .map(workout => `- ${workout.title} (ID: ${workout.id}, created ${new Date(workout.createdAt).toLocaleDateString()})`)
-      .join('\n');
-    return {
-      content: [{
-        type: 'text' as const,
-        text: `❌ Multiple workouts found with name "${workoutName}":\n${workoutList}\n\nPlease make workout names unique before deleting.`,
-      }],
-      isError: true,
-    };
-  }
-
-  const workoutToDelete = matchingWorkouts[0];
+  const workoutToDelete = resolved.workout;
 
   if (args?.confirm !== true) {
     const createdDate = new Date(workoutToDelete.createdAt).toLocaleDateString();
@@ -146,7 +199,7 @@ export async function deleteCustomWorkout(
     return {
       content: [{
         type: 'text' as const,
-        text: `# Deletion Preview\n\n- **Title**: ${workoutToDelete.title}\n- **ID**: \`${workoutToDelete.id}\`\n- **Created**: ${createdDate}\n- **Sets**: ${setCount}\n\n**Warning:** This deletion is permanent. Call delete_custom_workout again with \`confirm: true\` to delete this workout.`,
+        text: `# Deletion Preview\n\n- **Title**: ${workoutToDelete.title}\n- **workoutId**: \`${workoutToDelete.id}\`\n- **Created**: ${createdDate}\n- **Sets**: ${setCount}\n\n**Warning:** This deletion is permanent. Call delete_custom_workout again with \`confirm: true\` to delete this workout.`,
       }],
     };
   }
@@ -173,33 +226,11 @@ export async function getCustomWorkoutDetails(
   client: TonalClient,
   args?: Record<string, unknown>
 ): Promise<MCPResponse> {
-  const workoutName = validateRequiredString(args?.workoutName, 'Workout name');
-  const matchingWorkouts = await findWorkoutByName(client, workoutName);
-
-  if (matchingWorkouts.length === 0) {
-    return {
-      content: [{
-        type: 'text' as const,
-        text: `❌ No custom workout found with name "${workoutName}".\n\nUse the list_custom_workouts tool to see available workouts.`,
-      }],
-      isError: true,
-    };
+  const resolved = await resolveCustomWorkout(client, args);
+  if ('response' in resolved) {
+    return resolved.response;
   }
-
-  if (matchingWorkouts.length > 1) {
-    const workoutList = matchingWorkouts
-      .map(workout => `- ${workout.title} (ID: ${workout.id}, created ${new Date(workout.createdAt).toLocaleDateString()})`)
-      .join('\n');
-    return {
-      content: [{
-        type: 'text' as const,
-        text: `❌ Multiple workouts found with name "${workoutName}":\n${workoutList}\n\nPlease use a unique workout name.`,
-      }],
-      isError: true,
-    };
-  }
-
-  const workout = matchingWorkouts[0];
+  const workout = resolved.workout;
   
   // Fetch full workout details
   const detailedWorkout = await client.getWorkoutById(workout.id);
@@ -208,7 +239,7 @@ export async function getCustomWorkoutDetails(
   const movements = await client.getMovements();
   const movementMap = new Map(movements.map(m => [m.id, m.name]));
   
-  let report = `# 📋 ${detailedWorkout.title}\n\n`;
+  let report = `# ${detailedWorkout.title}\n\n`;
   
   // Basic info
   report += `## Overview\n`;
@@ -265,6 +296,22 @@ export async function getCustomWorkoutDetails(
       
       if (set.burnout) {
         report += ` (Burnout)`;
+      }
+
+      if (set.spotter) {
+        report += ` (Spotter)`;
+      }
+
+      if (set.eccentric) {
+        report += ` (Eccentric)`;
+      }
+
+      if (set.chains) {
+        report += ` (Chains)`;
+      }
+
+      if (set.flex) {
+        report += ` (Smart Flex)`;
       }
       
       report += `\n`;
